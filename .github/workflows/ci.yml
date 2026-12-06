@@ -38,6 +38,6 @@ jobs:
           test -f assets/icon.png
           test -f assets/tray.png
           test -f build/icon.ico
-          for f in main.js src/agent.js src/page-bridge.js src/tools.js src/panel.js; do
+          for f in main.js src/agent.js src/page-bridge.js src/tools.js src/panel.js src/panel-preload.js; do
             test -f "$f" || { echo "missing $f"; exit 1; }
           done

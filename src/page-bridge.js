@@ -22,12 +22,22 @@
 // must be self-contained: no imports, no closures over Node values.
 const HELPERS = String.raw`
   const __pickComposer = () => {
-    const areas = [...document.querySelectorAll('textarea')]
-      .filter((t) => !t.disabled && !t.readOnly && t.offsetParent !== null);
+    const areas = [...document.querySelectorAll('textarea, [contenteditable="true"]')]
+      .filter((t) => {
+        if (t.offsetParent === null) return false;
+        if (t.disabled === true || t.readOnly === true) return false;
+        if (t.getAttribute && t.getAttribute('aria-disabled') === 'true') return false;
+        return true;
+      });
     if (!areas.length) return null;
-    // The chat composer is the widest visible textarea.
+    // The chat composer is the widest visible input area.
     areas.sort((a, b) => b.getBoundingClientRect().width - a.getBoundingClientRect().width);
     return areas[0];
+  };
+
+  const __composerValue = (ta) => {
+    if (!ta) return null;
+    return ta.value !== undefined ? String(ta.value) : String(ta.innerText || ta.textContent || '');
   };
 
   const __pickSendButton = () => {
@@ -75,7 +85,7 @@ const HELPERS = String.raw`
 const READ_COMPOSER = `(() => {
   ${HELPERS}
   const ta = __pickComposer();
-  return ta ? ta.value : null;
+  return __composerValue(ta);
 })()`;
 
 // Type text into the composer the way a human would: set the value through the
@@ -85,14 +95,20 @@ const TYPE_TEXT = (text) => `(() => {
   ${HELPERS}
   const ta = __pickComposer();
   if (!ta) return { ok: false, error: 'composer-not-found' };
-  const proto = Object.getPrototypeOf(ta);
-  const desc = Object.getOwnPropertyDescriptor(proto, 'value');
   ta.focus();
-  if (desc && desc.set) desc.set.call(ta, ${JSON.stringify(text)});
-  else ta.value = ${JSON.stringify(text)};
+  if (ta.value !== undefined) {
+    const proto = Object.getPrototypeOf(ta);
+    const desc = Object.getOwnPropertyDescriptor(proto, 'value');
+    if (desc && desc.set) desc.set.call(ta, ${JSON.stringify(text)});
+    else ta.value = ${JSON.stringify(text)};
+  } else {
+    // contenteditable: use the browser's own execCommand so input events fire.
+    document.execCommand('selectAll', false, null);
+    document.execCommand('insertText', false, ${JSON.stringify(text)});
+  }
   ta.dispatchEvent(new Event('input', { bubbles: true }));
   ta.dispatchEvent(new Event('change', { bubbles: true }));
-  return { ok: true, value: ta.value.length };
+  return { ok: true, value: __composerValue(ta).length };
 })()`;
 
 // Press the send button. Returns whether it was clickable at all, so the caller
@@ -125,7 +141,7 @@ const SNAPSHOT = `(() => {
   return {
     count: msgs.length,
     msgs,
-    compserEmpty: (() => { const ta = __pickComposer(); return ta ? ta.value.trim() === '' : null; })(),
+    composerEmpty: (() => { const v = __composerValue(__pickComposer()); return v === null ? null : v.trim() === ''; })(),
     stopVisible: [...document.querySelectorAll('div.ds-button, button')].some((b) => {
       const cls = String(b.className || '');
       const r = b.getBoundingClientRect();

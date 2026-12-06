@@ -185,6 +185,51 @@ const run = (name, args) => callTool(name, args, { root });
     assert.strictEqual(fs.existsSync(path.join(root, 'out', 'note.md')), false);
   });
 
+  await check('copy_file', async () => {
+    const r = await run('copy_file', { path: 'hello.txt', to: 'copy/hello-copy.txt' });
+    assert.strictEqual(r.ok, true);
+    const back = await run('read_file', { path: 'copy/hello-copy.txt' });
+    assert.strictEqual(back.content, 'hello world\nsecond line\n');
+  });
+
+  await check('copy_file refuses escape', async () => {
+    const r = await run('copy_file', { path: 'hello.txt', to: '../escape.txt' });
+    assert.strictEqual(r.ok, false);
+    assert.strictEqual(r.error, 'path-outside-workspace');
+  });
+
+  await check('move_file', async () => {
+    await run('write_file', { path: 'mv/origin.txt', content: 'move me\n' });
+    const r = await run('move_file', { path: 'mv/origin.txt', to: 'mv/renamed.txt' });
+    assert.strictEqual(r.ok, true);
+    assert.strictEqual(fs.existsSync(path.join(root, 'mv', 'origin.txt')), false);
+    const back = await run('read_file', { path: 'mv/renamed.txt' });
+    assert.strictEqual(back.content, 'move me\n');
+  });
+
+  await check('edit_file replaces first match', async () => {
+    await run('write_file', { path: 'edit.txt', content: 'cat dog cat\n' });
+    const r = await run('edit_file', { path: 'edit.txt', find: 'cat', replace: 'fox' });
+    assert.strictEqual(r.ok, true);
+    assert.strictEqual(r.replaced, 1);
+    const back = await run('read_file', { path: 'edit.txt' });
+    assert.strictEqual(back.content, 'fox dog cat\n');
+  });
+
+  await check('edit_file replaces all matches', async () => {
+    const r = await run('edit_file', { path: 'edit.txt', find: 'cat', replace: 'fox', all: true });
+    assert.strictEqual(r.ok, true);
+    assert.strictEqual(r.replaced, 1);
+    const back = await run('read_file', { path: 'edit.txt' });
+    assert.strictEqual(back.content, 'fox dog fox\n');
+  });
+
+  await check('edit_file reports not found', async () => {
+    const r = await run('edit_file', { path: 'edit.txt', find: 'unicorn', replace: 'x' });
+    assert.strictEqual(r.ok, false);
+    assert.strictEqual(r.error, 'not-found');
+  });
+
   await check('unknown tool refused', async () => {
     const r = await run('rm_rf_everything', {});
     assert.strictEqual(r.ok, false);
@@ -217,7 +262,10 @@ const run = (name, args) => callTool(name, args, { root });
     const byName = Object.fromEntries(cat.map((t) => [t.name, t]));
     assert.strictEqual(byName.run_command.dangerous, true);
     assert.strictEqual(byName.delete_path.dangerous, true);
+    assert.strictEqual(byName.run_python.dangerous, true);
     assert.strictEqual(byName.read_file.dangerous, false);
+    assert.strictEqual(byName.copy_file.dangerous, false);
+    assert.strictEqual(byName.edit_file.dangerous, false);
   });
 
   fs.rmSync(root, { recursive: true, force: true });

@@ -182,4 +182,22 @@ ${JSON.stringify(result, null, 2).slice(0, 12000)}
   return { ok: false, error: 'step-limit', steps: maxSteps, transcript };
 }
 
-module.exports = { runAgent, parseToolCall, SYSTEM_PROMPT, MAX_STEPS };
+/**
+ * Build a compact, human-readable summary of a finished run. Used by the panel
+ * to record task history without storing whole transcripts.
+ */
+function summarizeRun(task, result) {
+  return {
+    at: new Date().toISOString(),
+    task: String(task || '').slice(0, 160),
+    ok: Boolean(result && result.ok),
+    steps: result && typeof result.steps === 'number' ? result.steps : 0,
+    error: result && result.error ? String(result.error) : null,
+    tools: Array.isArray(result && result.transcript)
+      ? result.transcript.filter((t) => t.role === 'tool').map((t) => t.tool)
+      : [],
+    answer: result && result.answer ? String(result.answer).slice(0, 300) : '',
+  };
+}
+
+module.exports = { runAgent, parseToolCall, SYSTEM_PROMPT, MAX_STEPS, summarizeRun };

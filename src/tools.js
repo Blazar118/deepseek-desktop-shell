@@ -20,6 +20,8 @@ const MAX_READ_BYTES = 200 * 1024;
 const MAX_OUTPUT_CHARS = 30000;
 const DEFAULT_TIMEOUT_MS = 60000;
 
+const TEXT_EXTS = new Set(['.js','.ts','.json','.md','.txt','.html','.css','.py','.sh','.ps1','.c','.cpp','.h','.java','.go','.rs','.yaml','.yml','.toml','.ini','.log']);
+
 /* ------------------------------------------------------------------ */
 /* path safety                                                         */
 /* ------------------------------------------------------------------ */
@@ -170,6 +172,93 @@ async function searchFiles(args, ctx) {
   return { ok: true, query: needle, hits, truncated: hits.length >= maxHits };
 }
 
+async function copyFile(args, ctx) {
+  const r = resolveInside(ctx.root, args.path);
+  if (!r.ok) return r;
+  const destR = resolveInside(ctx.root, args.to);
+  if (!destR.ok) return destR;
+  const stat = await fsp.stat(r.path);
+  if (stat.isDirectory()) return { ok: false, error: 'source-is-a-directory' };
+  await fsp.mkdir(path.dirname(destR.path), { recursive: true });
+  await fsp.copyFile(r.path, destR.path);
+  return { ok: true, path: r.rel, to: destR.rel, bytes: stat.size };
+}
+
+async function moveFile(args, ctx) {
+  const r = resolveInside(ctx.root, args.path);
+  if (!r.ok) return r;
+  const destR = resolveInside(ctx.root, args.to);
+  if (!destR.ok) return destR;
+  if (r.rel === '.') return { ok: false, error: 'refusing-to-move-workspace-root' };
+  await fsp.mkdir(path.dirname(destR.path), { recursive: true });
+  await fsp.rename(r.path, destR.path);
+  return { ok: true, path: r.rel, to: destR.rel };
+}
+
+async function editFile(args, ctx) {
+  const r = resolveInside(ctx.root, args.path);
+  if (!r.ok) return r;
+  const stat = await fsp.stat(r.path);
+  if (stat.isDirectory()) return { ok: false, error: 'is-a-directory' };
+  let content;
+  try {
+    content = await fsp.readFile(r.path, 'utf8');
+  } catch {
+    return { ok: false, error: 'not-readable-text' };
+  }
+  const find = String(args.find ?? '');
+  if (find === '') return { ok: false, error: 'empty-find' };
+  const replace = String(args.replace ?? '');
+  const all = Boolean(args.all);
+
+  // Replace at the string level so a line with several matches is handled
+  // exactly: first match only by default, every match when `all` is set.
+  // A moving cursor keeps us from re-matching text we just wrote.
+  let count = 0;
+  let cursor = 0;
+  let next = content;
+  while (true) {
+    const at = next.indexOf(find, cursor);
+    if (at === -1) break;
+    next = next.slice(0, at) + replace + next.slice(at + find.length);
+    cursor = at + replace.length;
+    count++;
+    if (!all) break;
+  }
+  if (count === 0) return { ok: false, error: 'not-found', detail: find };
+  await fsp.writeFile(r.path, next, 'utf8');
+  return { ok: true, path: r.rel, replaced: count };
+}
+
+async function runPython(args, ctx) {
+  const code = String(args.code || '').trim();
+  if (!code) return Promise.resolve({ ok: false, error: 'empty-code' });
+  const script = path.join(ctx.root, '.ds-agent-tmp.py');
+  await fsp.writeFile(script, code, 'utf8');
+  try {
+    const timeout = Math.min(Number(args.timeoutMs) || DEFAULT_TIMEOUT_MS, 300000);
+    return new Promise((resolve) => {
+      execFile(
+        'python.exe',
+        [script],
+        { cwd: ctx.root, timeout, maxBuffer: 4 * 1024 * 1024, windowsHide: true },
+        (err, stdout, stderr) => {
+          const clip = (s) => (s.length > MAX_OUTPUT_CHARS ? s.slice(0, MAX_OUTPUT_CHARS) + '\n...[truncated]' : s);
+          resolve({
+            ok: !err,
+            exitCode: err && typeof err.code === 'number' ? err.code : 0,
+            stdout: clip(String(stdout || '')),
+            stderr: clip(String(stderr || '')),
+            timedOut: Boolean(err && err.killed),
+          });
+        }
+      );
+    });
+  } finally {
+    try { await fsp.unlink(script); } catch { /* ignore */ }
+  }
+}
+
 function runCommand(args, ctx) {
   const command = String(args.command || '').trim();
   if (!command) return Promise.resolve({ ok: false, error: 'empty-command' });
@@ -234,6 +323,27 @@ const TOOLS = {
     args: '{ "query": "text", "path": ".", "maxHits": 60 }',
     does: 'Search file contents under the workspace for a literal string.',
     run: searchFiles,
+  },
+  copy_file: {
+    args: '{ "path": "relative/source.txt", "to": "relative/dest.txt" }',
+    does: 'Copy a file to another path inside the workspace.',
+    run: copyFile,
+  },
+  move_file: {
+    args: '{ "path": "relative/source.txt", "to": "relative/dest.txt" }',
+    does: 'Move or rename a file inside the workspace.',
+    run: moveFile,
+  },
+  edit_file: {
+    args: '{ "path": "relative/file.txt", "find": "old text", "replace": "new text", "all": false }',
+    does: 'Replace literal text in a file. Reads first, writes back only on a match.',
+    run: editFile,
+  },
+  run_python: {
+    args: '{ "code": "print(1+1)", "timeoutMs": 60000 }',
+    does: 'Run a Python script in the workspace. Requires user approval.',
+    dangerous: true,
+    run: runPython,
   },
   delete_path: {
     args: '{ "path": "relative/item", "recursive": false }',

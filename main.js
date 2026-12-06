@@ -18,13 +18,111 @@
  *  - sends off-site links to the system browser.
  */
 
-const { app, BrowserWindow, Tray, Menu, shell, session, nativeImage } = require('electron');
+const { app, BrowserWindow, Tray, Menu, shell, session, nativeImage, powerMonitor } = require('electron');
 const path = require('path');
 const { createPanel, installPanelIpc, closePanel } = require('./src/panel');
 const fs = require('fs');
 
 const OFFICIAL_URL = 'https://chat.deepseek.com/';
 const PARTITION = 'persist:deepseek';
+
+const STATE_FILE = path.join(app.getPath('userData'), 'window-state.json');
+
+const DEFAULT_WIDTH = 420;
+const DEFAULT_HEIGHT = 800;
+const MIN_WIDTH = 360;
+const MIN_HEIGHT = 520;
+
+/* ------------------------------------------------------------------ */
+/* 窗口大小与位置记忆（下次启动复位）                                 */
+/* ------------------------------------------------------------------ */
+
+function loadWindowState() {
+  try {
+    const raw = fs.readFileSync(STATE_FILE, 'utf8');
+    const st = JSON.parse(raw);
+    return {
+      x: typeof st.x === 'number' ? st.x : undefined,
+      y: typeof st.y === 'number' ? st.y : undefined,
+      width: typeof st.width === 'number' && st.width >= MIN_WIDTH ? st.width : DEFAULT_WIDTH,
+      height: typeof st.height === 'number' && st.height >= MIN_HEIGHT ? st.height : DEFAULT_HEIGHT,
+      maximized: !!st.maximized,
+    };
+  } catch {
+    return { width: DEFAULT_WIDTH, height: DEFAULT_HEIGHT };
+  }
+}
+
+function saveWindowState(win) {
+  if (!win || win.isDestroyed()) return;
+  if (win.isMaximized()) {
+    try { fs.writeFileSync(STATE_FILE, JSON.stringify({ maximized: true })); } catch { /* best effort */ }
+    return;
+  }
+  const [x, y] = win.getPosition();
+  const [w, h] = win.getSize();
+  const st = { x, y, width: w, height: h, maximized: false };
+  try {
+    fs.mkdirSync(path.dirname(STATE_FILE), { recursive: true });
+    fs.writeFileSync(STATE_FILE, JSON.stringify(st, null, 2), 'utf8');
+  } catch { /* best effort */ }
+}
+
+/* ------------------------------------------------------------------ */
+/* 开机自启（在启动项里留一个快捷方式）                               */
+/* ------------------------------------------------------------------ */
+
+const STARTUP_NAME = 'DeepSeek Desktop.lnk';
+const STARTUP_DIR = path.join(app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup');
+
+function startupLinkPath() {
+  return path.join(STARTUP_DIR, STARTUP_NAME);
+}
+
+function targetExecutable() {
+  // 打包后运行在 app.asar 里，入口是可执行文件本身；开发时用 electron . 跑。
+  if (process.pkg || process.resourcesPath) {
+    return process.execPath;
+  }
+  return process.execPath; // electron itself on dev
+}
+
+function isAutoStartEnabled() {
+  try {
+    return fs.existsSync(startupLinkPath());
+  } catch {
+    return false;
+  }
+}
+
+function setAutoStart(enable) {
+  const link = startupLinkPath();
+  const { execFile } = require('child_process');
+  if (enable) {
+    try {
+      const ps = [
+        '$ws = New-Object -ComObject WScript.Shell;',
+        `$link = ${JSON.stringify(link)};`,
+        `$target = ${JSON.stringify(targetExecutable())};`,
+        `$s = $ws.CreateShortcut($link);`,
+        '$s.TargetPath = $target;',
+        `$s.WorkingDirectory = Split-Path -Parent $target;`,
+        '$s.IconLocation = "' + path.join(__dirname, 'build', 'icon.ico') + ',0";',
+        '$s.Save();',
+      ].join(' ');
+      execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', ps], { windowsHide: true });
+      return true;
+    } catch (err) {
+      console.error('[deepseek-desktop] set auto-start failed:', err.message);
+      return false;
+    }
+  } else {
+    try {
+      if (fs.existsSync(link)) fs.unlinkSync(link);
+      return true;
+    } catch { return false; }
+  }
+}
 
 // This app needs its own profile directory, set before anything touches
 // getPath('userData'). Electron's default is %APPDATA%\Electron, a folder every
@@ -132,12 +230,15 @@ function prepareSession() {
 
 function createWindow() {
   const ses = prepareSession();
+  const st = loadWindowState();
 
   mainWindow = new BrowserWindow({
-    width: 420,
-    height: 800,
-    minWidth: 360,
-    minHeight: 520,
+    x: st.x,
+    y: st.y,
+    width: st.width,
+    height: st.height,
+    minWidth: MIN_WIDTH,
+    minHeight: MIN_HEIGHT,
     show: false,
     autoHideMenuBar: true,
     backgroundColor: '#0f1117',
@@ -152,6 +253,8 @@ function createWindow() {
       spellcheck: false,
     },
   });
+
+  if (st.maximized) mainWindow.maximize();
 
   mainWindow.setMenuBarVisibility(false);
 
@@ -180,6 +283,14 @@ function createWindow() {
   mainWindow.once('ready-to-show', () => {
     if (!SMOKE) mainWindow.show();
   });
+
+  // Remember size/position so the window comes back where you left it.
+  const saveState = () => saveWindowState(mainWindow);
+  mainWindow.on('resize', saveState);
+  mainWindow.on('move', saveState);
+  mainWindow.on('maximize', saveState);
+  mainWindow.on('unmaximize', saveState);
+  mainWindow.on('close', saveState);
 
   // Closing the window parks it in the tray; "Quit" in the tray really exits.
   mainWindow.on('close', (event) => {
@@ -344,6 +455,18 @@ function buildTray() {
   tray.setContextMenu(buildTrayMenu());
   tray.on('click', () => showWindow());
   tray.on('double-click', () => showWindow());
+
+  // 电脑休眠/唤醒时给个轻提示，登录态和页面都会保留。
+  powerMonitor.on('suspend', () => {
+    tray.setToolTip('DeepSeek 桌面版（已休眠）');
+  });
+  powerMonitor.on('resume', () => {
+    tray.setToolTip('DeepSeek 桌面版');
+    tray.displayBalloon?.({
+      title: 'DeepSeek 桌面版',
+      content: '已唤醒，登录态和页面都还在。',
+    });
+  });
 }
 
 function buildTrayMenu() {
@@ -372,6 +495,12 @@ function buildTrayMenu() {
         if (item.checked) enableAgent();
         else disableAgent();
       },
+    },
+    {
+      label: '开机自启',
+      type: 'checkbox',
+      checked: isAutoStartEnabled(),
+      click: (item) => setAutoStart(item.checked),
     },
     { type: 'separator' },
     {

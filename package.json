@@ -1,7 +1,7 @@
 {
   "name": "deepseek-desktop-shell",
   "productName": "DeepSeek Desktop",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Windows desktop shell that loads the official chat.deepseek.com web app. No API key, no paid API, no page modification.",
   "main": "main.js",
   "license": "MIT",

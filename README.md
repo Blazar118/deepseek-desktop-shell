@@ -18,12 +18,14 @@ Grab `DeepSeek-Desktop-Setup-*.exe` from [Releases](https://github.com/Blazar118
 ## What it does
 
 - Opens `https://chat.deepseek.com/` in a 420×800 window (resizable, mobile-ish proportions).
+- **Remembers window size, position and maximized state** across restarts.
 - Keeps cookies and `localStorage` in a private Chromium profile, so you stay logged in after closing and reopening.
 - Closing the window hides it to the system tray instead of quitting.
-- Tray menu: open window / reload / back / forward / agent / quit.
+- Tray menu: open window / reload / back / forward / agent / **launch at startup** / quit.
+- A gentle tray tip when the machine wakes from sleep — your session and page are still there.
 - Sends off-site links to your default browser.
 - Keyboard: `F5` or `Ctrl+R` reload, `Alt+←` / `Alt+→` history.
-- **Opt-in agent** — see below. Off until you turn it on.
+- **Opt-in agent** — see below. Off until you turn it on, with a **task history** panel to revisit past runs.
 
 ## What it does not do
 
@@ -67,8 +69,14 @@ There is no function-calling channel, so the model is instructed to reply with a
 | `append_file` | append to a file | |
 | `make_dir` | create directories | |
 | `search_files` | literal search across the workspace | |
+| `copy_file` | copy a file within the workspace | |
+| `move_file` | move / rename a file within the workspace | |
+| `edit_file` | replace literal text in a file (first match, or all with `all: true`) | |
 | `delete_path` | delete a file/directory | ✔ |
 | `run_command` | run PowerShell in the workspace | ✔ |
+| `run_python` | run a Python script in the workspace | ✔ |
+
+Dangerous tools (`run_command`, `delete_path`, `run_python`) always ask before running. `edit_file` reads the original file first and only writes back when it actually finds the text — it never silently overwrites.
 
 Every path is resolved and re-checked after resolution, so `..` and absolute paths outside the workspace root are rejected rather than followed.
 
@@ -81,6 +89,15 @@ npm run test:e2e       # full agent run in a throwaway folder: list, read, write
 ```
 
 `test:e2e` creates a temp workspace with facts the model cannot guess, then checks the file it wrote — so a pass means the whole loop really worked, not just that it returned text.
+
+## What's new (v1.1.0)
+
+- Window size / position / maximized state now survives restarts.
+- Tray option to launch the app at Windows startup.
+- Tray balloon tip on resume from sleep, confirming the session is intact.
+- Four new agent tools: `copy_file`, `move_file`, `edit_file`, `run_python`.
+- Agent task history: the last 30 runs (task, steps, tools used, answer) are kept in the panel and can be cleared at any time.
+- Page bridge now also handles `contenteditable` composers and detects the send button more reliably.
 
 ## Requirements
 
@@ -160,9 +177,11 @@ scripts/test-page-bridge.js    live check: send one message, read the reply
 scripts/test-agent-run.js      full agent run in a throwaway workspace
 src/page-bridge.js             types into the composer, reads the reply back
 src/tools.js                   local file/command tools, confined to a workspace
-src/agent.js                   the loop and the text tool-call protocol
-src/panel.js                   the agent side panel (its own window + IPC)
+src/agent.js                   the loop, the text tool-call protocol, run summaries
+src/panel.js                   the agent side panel (its own window + IPC + task history)
 src/panel-preload.js           the panel's narrow bridge to the main process
+window-state.json              remembers window geometry (in the app data folder)
+agent-history.json             last 30 agent run summaries (in the app data folder)
 ```
 
 ## Icons
@@ -194,7 +213,8 @@ MIT — see [LICENSE](LICENSE).
 
 把官方 [chat.deepseek.com](https://chat.deepseek.com/) 网页装进一个 Windows 桌面窗口。
 
-- 窗口默认 420×800（可缩放），关窗最小化到托盘，托盘菜单可打开/刷新/前进/后退/退出。
+- 窗口默认 420×800（可缩放），**会记住上次的大小、位置和最大化状态**，关窗最小化到托盘，托盘菜单可打开/刷新/前进/后退/开机自启/退出。
+- 电脑休眠再唤醒时托盘会提示一声，登录态和页面都还在。
 - 登录态存在独立 Chromium 配置目录里，关掉再开不用重新登录。
 - 站外链接交给系统浏览器，壳内只跑 deepseek.com。
 - 不使用 API、不需要 Key、不拦截请求、不绕过验证码。
@@ -214,8 +234,11 @@ MIT — see [LICENSE](LICENSE).
 2. 模型调用的工具会**真的在你电脑上执行**。`run_command`、`delete_path` 属于危险工具，
    每次都会先弹确认；所有工具都被限制在你选的工作目录里，`..` 和绝对路径会被拒绝。
 
+新增工具：`copy_file`（复制）、`move_file`（移动/改名）、`edit_file`（替换文件里的文字，默认只改第一处，`all: true` 改全部）、`run_python`（运行 Python 脚本，需确认）。
+
 用法：托盘 → `Agent 面板` → 选工作目录 → 写一件具体的事 → 开始。面板会实时显示它每一步
-在干什么，随时可以点停止。最多 12 步，防止模型自己绕圈。
+在干什么，随时可以点停止。最多 12 步，防止模型自己绕圈。面板右上角「历史」按钮能回看最近
+30 次任务的摘要（任务内容、步数、用过的工具、答复），随时可清空。
 
 自测命令：
 
@@ -225,7 +248,7 @@ npm run test:bridge   # 真实发一条消息并读回回复
 npm run test:e2e      # 在临时目录里跑完整任务：列目录、读文件、写文件
 ```
 
-常用命令：`npm install` → `npm start` 运行；`npm run dist` 打包出 `dist\DeepSeek-Desktop-Setup-1.0.0.exe`。
+常用命令：`npm install` → `npm start` 运行；`npm run dist` 打包出 `dist\DeepSeek-Desktop-Setup-1.1.0.exe`。
 本机若因代理/权限装不上 Electron 二进制，用 `node scripts/fetch-electron.js` 从国内镜像手动拉取。
 
 本项目与 DeepSeek 官方无关，非官方、未获背书，自用为主。

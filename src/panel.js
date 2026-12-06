@@ -25,6 +25,31 @@ const state = {
   log: [],
 };
 
+// 任务历史：最近 30 条，存在 profile 里，只留摘要不存完整对话。
+const HISTORY_FILE = path.join(require('electron').app.getPath('userData'), 'agent-history.json');
+const HISTORY_LIMIT = 30;
+
+function loadHistory() {
+  try {
+    const raw = fs.readFileSync(HISTORY_FILE, 'utf8');
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? arr.slice(0, HISTORY_LIMIT) : [];
+  } catch { return []; }
+}
+
+function appendHistory(entry) {
+  try {
+    const arr = [entry, ...loadHistory()].slice(0, HISTORY_LIMIT);
+    fs.mkdirSync(path.dirname(HISTORY_FILE), { recursive: true });
+    fs.writeFileSync(HISTORY_FILE, JSON.stringify(arr, null, 2), 'utf8');
+  } catch { /* best effort */ }
+  return entry;
+}
+
+function clearHistory() {
+  try { fs.writeFileSync(HISTORY_FILE, '[]', 'utf8'); } catch { /* best effort */ }
+}
+
 function panelHTML() {
   return `<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
@@ -84,12 +109,30 @@ function panelHTML() {
     border-radius: 8px; font-size: 12px;
   }
   .approval pre { margin: 6px 0; padding: 6px 8px; background: #1a1710; border-radius: 6px; overflow-x: auto; font-size: 11.5px; }
+  .history-overlay {
+    position: fixed; inset: 0; background: #16181d; z-index: 20; display: none;
+    flex-direction: column;
+  }
+  .history-overlay.open { display: flex; }
+  .history-head {
+    padding: 10px 12px; border-bottom: 1px solid #262a33; display: flex; align-items: center; gap: 8px;
+  }
+  .history-head .title { font-weight: 600; }
+  .history-head .spacer { flex: 1; }
+  #historyList { flex: 1; overflow-y: auto; padding: 10px 12px; }
+  .hitem { padding: 10px; margin-bottom: 8px; background: #1d2027; border-radius: 8px; border-left: 3px solid #3fa46a; }
+  .hitem.fail { border-left-color: #d9534f; }
+  .hitem .t { font-size: 11px; color: #7f8797; display: flex; gap: 8px; }
+  .hitem .task { margin-top: 4px; word-break: break-word; }
+  .hitem .ans { margin-top: 6px; color: #9aa3b2; font-size: 12px; white-space: pre-wrap; word-break: break-word; }
+  .empty { color: #6c7486; text-align: center; padding: 40px 12px; }
 </style></head>
 <body>
   <header>
     <span class="dot" id="dot"></span>
     <span class="title">Agent</span>
     <span class="spacer"></span>
+    <button id="showHistory">历史</button>
     <button id="stop" class="danger" disabled>停止</button>
   </header>
 
@@ -110,6 +153,16 @@ function panelHTML() {
     </div>
     <div class="hint">Agent 会真的在你的电脑上读写文件、执行命令。每一次危险操作都会先问你。</div>
   </footer>
+
+  <div class="history-overlay" id="historyOverlay">
+    <div class="history-head">
+      <span class="title">任务历史</span>
+      <span class="spacer"></span>
+      <button id="clearHistory">清空</button>
+      <button id="closeHistory">返回</button>
+    </div>
+    <div id="historyList"></div>
+  </div>
 
 <script>
   const $ = (id) => document.getElementById(id);
@@ -227,9 +280,61 @@ function panelHTML() {
   $('stop').onclick = () => window.agent.stop();
   $('clear').onclick = () => { logEl.innerHTML = ''; };
 
+  /* ---- 任务历史 ---- */
+  function fmtTime(iso) {
+    try {
+      const d = new Date(iso);
+      return d.toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+    } catch { return iso; }
+  }
+
+  async function renderHistory() {
+    const list = await window.agent.history();
+    const host = $('historyList');
+    host.innerHTML = '';
+    if (!list || !list.length) {
+      host.innerHTML = '<div class="empty">还没有任务记录。跑一次任务后会自动存这里。</div>';
+      return;
+    }
+    for (const h of list) {
+      const div = document.createElement('div');
+      div.className = 'hitem' + (h.ok ? '' : ' fail');
+      const t = document.createElement('div');
+      t.className = 't';
+      t.textContent = fmtTime(h.at) + ' · ' + h.steps + ' 步 · ' + (h.ok ? '完成' : (h.error || '未完成'))
+        + (h.tools && h.tools.length ? ' · ' + h.tools.join(', ') : '');
+      const task = document.createElement('div');
+      task.className = 'task';
+      task.textContent = h.task;
+      div.appendChild(t);
+      div.appendChild(task);
+      if (h.answer) {
+        const ans = document.createElement('div');
+        ans.className = 'ans';
+        ans.textContent = h.answer;
+        div.appendChild(ans);
+      }
+      host.appendChild(div);
+    }
+  }
+
+  $('showHistory').onclick = async () => {
+    $('historyOverlay').classList.add('open');
+    await renderHistory();
+  };
+  $('closeHistory').onclick = () => $('historyOverlay').classList.remove('open');
+  $('clearHistory').onclick = async () => {
+    await window.agent.clearHistory();
+    await renderHistory();
+  };
+
   window.agent.onEvent((ev) => {
     if (ev.type === 'approval-request') {
       renderApproval(ev);
+      return;
+    }
+    if (ev.type === 'history-updated' && $('historyOverlay').classList.contains('open')) {
+      renderHistory();
       return;
     }
     addEvent(ev);
@@ -319,7 +424,10 @@ function installPanelIpc(deps) {
 
   const { getChatWindow, getRoot, setRoot, onRootChanged } = deps;
 
-  ipcMain.handle('agent:init', () => ({ root: getRoot(), running: state.running }));
+  ipcMain.handle('agent:init', () => ({ root: getRoot(), running: state.running, history: loadHistory() }));
+
+  ipcMain.handle('agent:history', () => loadHistory());
+  ipcMain.handle('agent:history-clear', () => { clearHistory(); return { ok: true }; });
 
   ipcMain.handle('agent:pick-root', async () => {
     const win = panel || getChatWindow();
@@ -352,17 +460,18 @@ function installPanelIpc(deps) {
       return { ok: false, error: 'no-chat-window', shown: true };
     }
 
-    const { runAgent } = require('./agent');
+    const { runAgent, summarizeRun } = require('./agent');
     state.running = true;
     state.root = root;
     abortController = new AbortController();
     const token = ++runToken;
 
     try {
+      const taskText = String(task || '');
       const result = await runAgent({
         webContents: chat.webContents,
         root,
-        task: String(task || ''),
+        task: taskText,
         signal: abortController.signal,
         onEvent: (evt) => {
           if (token !== runToken) return;
@@ -370,6 +479,9 @@ function installPanelIpc(deps) {
         },
         approve: (req) => askApproval(req),
       });
+      // 记录一条摘要（中止的运行也记下来，方便回看）。
+      const entry = appendHistory(summarizeRun(taskText, result));
+      sendToPanel('agent:history-updated', entry);
       return result;
     } catch (err) {
       const message = err && err.message ? err.message : String(err);
